@@ -4581,7 +4581,24 @@
             const evalsCopy = [...(g.evaluations || evaluations)];
             const targetEval = evalsCopy[evalIdx] || { id: `ev_${evalIdx}`, name: `${evalIdx + 1}ª Evaluación`, grades: {} };
             const updatedGrades = { ...(targetEval.grades || {}), [studentId]: gradeVal };
-            evalsCopy[evalIdx] = { ...targetEval, grades: updatedGrades };
+            const updatedStatuses = { ...(targetEval.statuses || {}) };
+            if (gradeVal === '') {
+              updatedStatuses[studentId] = 'Auto';
+            }
+            evalsCopy[evalIdx] = { ...targetEval, grades: updatedGrades, statuses: updatedStatuses };
+            return { ...g, evaluations: evalsCopy };
+          }
+          return g;
+        });
+        setGroups(updatedGroups);
+      };
+
+      const handleClearAllEvalGrades = (evalIdx) => {
+        const updatedGroups = groups.map(g => {
+          if (g.id === activeGroupId) {
+            const evalsCopy = [...(g.evaluations || evaluations)];
+            const targetEval = evalsCopy[evalIdx] || { id: `ev_${evalIdx}`, name: `${evalIdx + 1}ª Evaluación`, grades: {} };
+            evalsCopy[evalIdx] = { ...targetEval, grades: {}, statuses: {} };
             return { ...g, evaluations: evalsCopy };
           }
           return g;
@@ -5144,9 +5161,7 @@
             h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.75rem' } },
               h('div', null,
                 h('h3', { style: { fontSize: '1.2rem', color: 'var(--ink-blue)' } }, `Evaluaciones y Calificaciones — ${activeGroup.name}`),
-                h('p', { style: { fontSize: '0.8rem', color: 'var(--text-muted)' } }, 
-                  (currentEval?.name === 'Evaluación O') ? 'Anotaciones y diagnóstico inicial por alumno/a' : 'Registra las notas del grupo por cada evaluación trimestral'
-                )
+                (currentEval?.name === 'Evaluación O') && h('p', { style: { fontSize: '0.8rem', color: 'var(--text-muted)' } }, 'Anotaciones y diagnóstico inicial por alumno/a')
               ),
 
               /* EVALUATION TRIMESTER TABS WITH HIGH-CONTRAST SELECTION & EVOLUTION STATISTICS TAB */
@@ -5284,10 +5299,21 @@
                       h('td', null,
                         h('input', {
                           className: 'form-control',
+                          'data-evalo-row': idx,
                           style: { width: '100%', padding: '0.35rem 0.65rem', fontSize: '0.875rem' },
                           placeholder: 'Escribe aquí los comentarios y diagnóstico inicial del alumno/a...',
                           value: commentVal,
-                          onChange: e => handleUpdateGrade(selectedEvalIdx, st.id, e.target.value)
+                          onChange: e => handleUpdateGrade(selectedEvalIdx, st.id, e.target.value),
+                          onKeyDown: e => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const nextInput = document.querySelector(`input[data-evalo-row="${idx + 1}"]`);
+                              if (nextInput) {
+                                nextInput.focus();
+                                nextInput.select();
+                              }
+                            }
+                          }
                         })
                       )
                     );
@@ -5342,7 +5368,21 @@
                     h('th', { style: { width: '180px' } }, 'Alumno/a'),
                     h('th', { style: { width: '100px', textAlign: 'center' } }, 'Repetidor/a'),
                     h('th', { style: { width: '90px', textAlign: 'center' } }, 'PEILO'),
-                    h('th', { style: { width: '100px', textAlign: 'center' } }, `Nota (0-10)`),
+                    h('th', { style: { width: '115px', textAlign: 'center' } },
+                      h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '0.25rem', justifyContent: 'center' } },
+                        h('span', null, 'Nota (0-10)'),
+                        Object.values(currentGrades).some(v => v !== '' && v !== null && v !== undefined) && h('button', {
+                          type: 'button',
+                          onClick: () => {
+                            if (window.confirm(`¿Deseas borrar todas las notas numéricas de ${currentEval?.name || 'esta evaluación'}?`)) {
+                              handleClearAllEvalGrades(selectedEvalIdx);
+                            }
+                          },
+                          title: 'Borrar todas las notas de esta evaluación',
+                          style: { border: 'none', background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '0.72rem', padding: '0.1rem 0.2rem', borderRadius: '4px', opacity: 0.65, lineHeight: 1 }
+                        }, '🗑️')
+                      )
+                    ),
                     h('th', { style: { width: '150px', textAlign: 'center' } }, 'ÍTACA'),
                     h('th', null, 'Comentarios y Anotaciones del Alumno/a')
                   )
@@ -5366,17 +5406,50 @@
                         isPeilo ? h('span', { className: 'badge', style: { background: '#FFEDD5', color: '#C2410C', border: '1px solid #FDBA74', fontSize: '0.725rem', fontWeight: 700 } }, '🗣️ PEILO') : h('span', { style: { color: 'var(--text-muted)', fontSize: '0.8rem' } }, 'No')
                       ),
                       h('td', { style: { textAlign: 'center' } },
-                        h('input', {
-                          type: 'number',
-                          step: '0.1',
-                          min: '0',
-                          max: '10',
-                          className: 'form-control',
-                          style: { width: '90px', fontWeight: 700, textAlign: 'center', padding: '0.3rem 0.4rem', margin: '0 auto' },
-                          placeholder: '0 - 10',
-                          value: gradeVal,
-                          onChange: e => handleUpdateGrade(selectedEvalIdx, st.id, e.target.value)
-                        })
+                        h('div', { style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.25rem' } },
+                          h('input', {
+                            type: 'number',
+                            step: '0.1',
+                            min: '0',
+                            max: '10',
+                            className: 'form-control',
+                            'data-grade-row': idx,
+                            style: { width: '78px', fontWeight: 700, textAlign: 'center', padding: '0.3rem 0.35rem', margin: 0 },
+                            placeholder: '0 - 10',
+                            value: gradeVal,
+                            onChange: e => handleUpdateGrade(selectedEvalIdx, st.id, e.target.value),
+                            onKeyDown: e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const nextInput = document.querySelector(`input[data-grade-row="${idx + 1}"]`);
+                                if (nextInput) {
+                                  nextInput.focus();
+                                  nextInput.select();
+                                }
+                              }
+                            }
+                          }),
+                          h('button', {
+                            type: 'button',
+                            onClick: () => handleUpdateGrade(selectedEvalIdx, st.id, ''),
+                            disabled: !gradeVal && gradeVal !== 0,
+                            title: 'Borrar nota',
+                            style: {
+                              border: 'none',
+                              background: 'transparent',
+                              color: 'var(--text-muted)',
+                              cursor: (gradeVal || gradeVal === 0) ? 'pointer' : 'default',
+                              fontSize: '0.75rem',
+                              padding: '0.15rem 0.25rem',
+                              borderRadius: '4px',
+                              opacity: (gradeVal || gradeVal === 0) ? 0.6 : 0.15,
+                              lineHeight: 1,
+                              transition: 'opacity 0.15s, color 0.15s'
+                            },
+                            onMouseEnter: e => { if (gradeVal || gradeVal === 0) { e.currentTarget.style.opacity = '1'; e.currentTarget.style.color = 'var(--burgundy)'; } },
+                            onMouseLeave: e => { if (gradeVal || gradeVal === 0) { e.currentTarget.style.opacity = '0.6'; e.currentTarget.style.color = 'var(--text-muted)'; } }
+                          }, '✕')
+                        )
                       ),
                       h('td', { style: { textAlign: 'center' } },
                         h('select', {
@@ -5385,7 +5458,7 @@
                           value: manualStatusVal,
                           onChange: e => handleUpdateStudentEvalStatus(selectedEvalIdx, st.id, e.target.value)
                         },
-                          h('option', { value: 'Auto' }, finalSt ? `⚡ Auto: ${finalSt}` : '⚡ Auto (según nota)'),
+                          h('option', { value: 'Auto' }, finalSt ? `⚡ ${finalSt}` : '⚡ Auto (según nota)'),
                           h('option', { value: 'Excelente' }, '⭐ Excelente (9-10)'),
                           h('option', { value: 'Notable' }, '🟢 Notable (7-8.99)'),
                           h('option', { value: 'Bien' }, '🔵 Bien (6-6.99)'),
@@ -5396,10 +5469,21 @@
                       h('td', null,
                         h('input', {
                           className: 'form-control',
+                          'data-comment-row': idx,
                           style: { width: '100%', padding: '0.3rem 0.5rem', fontSize: '0.825rem' },
                           placeholder: 'Añadir comentarios para esta evaluación...',
                           value: commentVal,
-                          onChange: e => handleUpdateStudentEvalComment(selectedEvalIdx, st.id, e.target.value)
+                          onChange: e => handleUpdateStudentEvalComment(selectedEvalIdx, st.id, e.target.value),
+                          onKeyDown: e => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const nextInput = document.querySelector(`input[data-comment-row="${idx + 1}"]`);
+                              if (nextInput) {
+                                nextInput.focus();
+                                nextInput.select();
+                              }
+                            }
+                          }
                         })
                       )
                     );
