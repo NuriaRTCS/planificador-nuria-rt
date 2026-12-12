@@ -4153,6 +4153,9 @@
       const [newObsImportant, setNewObsImportant] = useState(false);
       const [obsSortBy, setObsSortBy] = useState('date'); // 'date' | 'manual'
       const fileInputRef = useRef(null);
+      const evalExcelInputRef = useRef(null);
+      const [additioModal, setAdditioModal] = useState(null);
+      const [evalImportMsg, setEvalImportMsg] = useState('');
 
       const activeGroup = groups.find(g => g && g.id === activeGroupId) || groups[0] || INITIAL_GROUPS[0];
       const students = activeGroup?.students || [];
@@ -4604,6 +4607,408 @@
           return g;
         });
         setGroups(updatedGroups);
+      };
+
+      // --- ADDITIO EXCEL GRADE IMPORT HELPERS ---
+      const normalizePersonText = (str) => {
+        return String(str || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[,;._\-()/]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      };
+
+      const colIndexToLetter = (idx) => {
+        let s = '';
+        let n = idx;
+        while (n >= 0) {
+          s = String.fromCharCode((n % 26) + 65) + s;
+          n = Math.floor(n / 26) - 1;
+        }
+        return s;
+      };
+
+      const parseAdditioNumericGrade = (raw) => {
+        if (raw === null || raw === undefined || raw === '') return null;
+        if (typeof raw === 'number') {
+          if (!isFinite(raw) || raw < 0 || raw > 10) return null;
+          return String(Math.round(raw * 100) / 100);
+        }
+        const cleaned = String(raw).trim().replace(',', '.');
+        if (!cleaned) return null;
+        if (/^(np|n\/p|ab|aus|ex|sc|na|n\/a|-|—)$/i.test(cleaned)) return null;
+        const match = cleaned.match(/^(-?\d+(?:\.\d+)?)(?:\s*\/\s*10)?$/);
+        if (!match) return null;
+        const num = parseFloat(match[1]);
+        if (isNaN(num) || num < 0 || num > 10) return null;
+        return String(Math.round(num * 100) / 100);
+      };
+
+      const isSummaryRowText = (str) => {
+        const norm = normalizePersonText(str);
+        if (!norm) return true;
+        return /^(media|mitjana|promedio|total|minimo|maximo|min|max|aprobados|aprovats|suspensos|suspesos|alumnos|alumnado|estadisticas|resumen|desviacion)/.test(norm);
+      };
+
+      const getSheetColumnHeaders = (rows, headerRowIdx) => {
+        const maxCols = rows.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0);
+        const headers = [];
+        for (let c = 0; c < maxCols; c++) {
+          let label = '';
+          if (rows[headerRowIdx] && rows[headerRowIdx][c] !== undefined && rows[headerRowIdx][c] !== null) {
+            label = String(rows[headerRowIdx][c]).trim();
+          }
+          if (!label && headerRowIdx > 0 && rows[headerRowIdx - 1] && rows[headerRowIdx - 1][c]) {
+            label = String(rows[headerRowIdx - 1][c]).trim();
+          }
+          headers.push({
+            idx: c,
+            letter: colIndexToLetter(c),
+            raw: label,
+            display: label ? `Col ${colIndexToLetter(c)} — ${label}` : `Col ${colIndexToLetter(c)}`
+          });
+        }
+        return headers;
+      };
+
+      const analyzeAdditioSheet = (rows) => {
+        const safeRows = Array.isArray(rows) ? rows : [];
+        const scanLimit = Math.min(safeRows.length, 15);
+        let bestHeaderRow = 0;
+        let bestHeaderScore = -1;
+
+        for (let r = 0; r < scanLimit; r++) {
+          const row = Array.isArray(safeRows[r]) ? safeRows[r] : [];
+          let score = 0;
+          let nonEmptyStrings = 0;
+          row.forEach(cell => {
+            if (typeof cell === 'string' && cell.trim()) {
+              nonEmptyStrings++;
+              const norm = normalizePersonText(cell);
+              if (/^(alumno|alumnado|alumna|estudiante|apellidos|apellido|cognoms|nombre|nom|nombre y apellidos)$/.test(norm)) score += 12;
+              else if (/(alumno|apellido|cognom|nombre|nota|media|mitjana|evaluacion|avaluacio|final|calificacion|itaca|trimestre|total|examen|comentario|observacion)/.test(norm)) score += 5;
+            }
+          });
+          if (nonEmptyStrings >= 2) score += Math.min(nonEmptyStrings, 8);
+          if (score > bestHeaderScore) {
+            bestHeaderScore = score;
+            bestHeaderRow = r;
+          }
+        }
+
+        const headers = getSheetColumnHeaders(safeRows, bestHeaderRow);
+        let lastNameCol = -1;
+        let firstNameCol = -1;
+        let fullNameCol = -1;
+
+        headers.forEach(col => {
+          const norm = normalizePersonText(col.raw);
+          if (!norm) return;
+          if (/^(apellidos|apellido|cognoms|cognom|last name|surname)$/.test(norm) && lastNameCol === -1) {
+            lastNameCol = col.idx;
+          } else if (/^(nombre|nom|first name)$/.test(norm) && firstNameCol === -1) {
+            firstNameCol = col.idx;
+          } else if (/(alumno|alumnado|estudiante|nombre y apellidos|nombre completo|apellidos y nombre|alumne)/.test(norm) && fullNameCol === -1) {
+            fullNameCol = col.idx;
+          }
+        });
+
+        let nameColIdx = 0;
+        let secondNameColIdx = -1;
+        if (lastNameCol !== -1 && firstNameCol !== -1 && lastNameCol !== firstNameCol) {
+          nameColIdx = lastNameCol;
+          secondNameColIdx = firstNameCol;
+        } else if (fullNameCol !== -1) {
+          nameColIdx = fullNameCol;
+        } else if (lastNameCol !== -1) {
+          nameColIdx = lastNameCol;
+        } else if (firstNameCol !== -1) {
+          nameColIdx = firstNameCol;
+        } else {
+          // Fallback: first column with text values below header row (skip pure numeric index col)
+          for (let c = 0; c < headers.length; c++) {
+            let textCount = 0;
+            for (let r = bestHeaderRow + 1; r < Math.min(safeRows.length, bestHeaderRow + 12); r++) {
+              const v = safeRows[r]?.[c];
+              if (typeof v === 'string' && v.trim().length > 2 && isNaN(Number(v.replace(',', '.')))) textCount++;
+            }
+            if (textCount >= 2) {
+              nameColIdx = c;
+              break;
+            }
+          }
+        }
+
+        // Detect best numeric grade column
+        let gradeColIdx = -1;
+        let bestGradeScore = -1;
+        const dataRows = safeRows.slice(bestHeaderRow + 1);
+
+        headers.forEach(col => {
+          if (col.idx === nameColIdx || col.idx === secondNameColIdx) return;
+          const norm = normalizePersonText(col.raw);
+          if (/^(n|no|num|numero|id|expediente|nia|dni|grupo|curso)$/.test(norm)) return;
+
+          let validCount = 0;
+          dataRows.forEach(r => {
+            if (parseAdditioNumericGrade(r?.[col.idx]) !== null) validCount++;
+          });
+          if (validCount === 0) return;
+
+          let score = validCount * 2;
+          if (/(nota final|nota ev|nota evaluacion|nota avaluacio|calificacion final|itaca|final)/.test(norm)) score += 120;
+          else if (/(media|mitjana|promedio|evaluacion|avaluacio|trimestre|calificacion|nota|total)/.test(norm)) score += 75;
+          // Prefer rightmost columns as tie-breaker (Additio places final grade on the right)
+          score += col.idx * 0.5;
+
+          if (score > bestGradeScore) {
+            bestGradeScore = score;
+            gradeColIdx = col.idx;
+          }
+        });
+
+        if (gradeColIdx === -1) {
+          const candidate = headers.find(c => c.idx !== nameColIdx && c.idx !== secondNameColIdx);
+          gradeColIdx = candidate ? candidate.idx : Math.min(1, Math.max(0, headers.length - 1));
+        }
+
+        return {
+          headerRowIdx: bestHeaderRow,
+          nameColIdx,
+          secondNameColIdx,
+          gradeColIdx,
+          commentColIdx: -1
+        };
+      };
+
+      const matchStudentByName = (excelDisplayName, excelLast, excelFirst, groupStudents) => {
+        const normExcel = normalizePersonText(excelDisplayName);
+        if (!normExcel) return null;
+        const excelTokens = normExcel.split(' ').filter(t => t.length >= 2);
+        const excelSorted = [...excelTokens].sort().join(' ');
+        const altCombined = normalizePersonText(`${excelFirst} ${excelLast}`);
+
+        let bestMatch = null;
+        let bestScore = 0;
+
+        for (const st of groupStudents) {
+          const disp = getStudentDisplayName(st);
+          const normDisp = normalizePersonText(disp);
+          const normFirstLast = normalizePersonText(`${st.firstName || ''} ${st.lastName || ''}`);
+          const normRaw = normalizePersonText(st.name || '');
+
+          if (normExcel === normDisp || normExcel === normFirstLast || normExcel === normRaw || (altCombined && (altCombined === normDisp || altCombined === normFirstLast))) {
+            return st;
+          }
+
+          const stTokens = (normDisp || normRaw).split(' ').filter(t => t.length >= 2);
+          const stSorted = [...stTokens].sort().join(' ');
+          if (excelSorted && stSorted && excelSorted === stSorted) {
+            return st;
+          }
+
+          if (excelTokens.length >= 2 && stTokens.length >= 2) {
+            const stSet = new Set(stTokens);
+            const common = excelTokens.filter(t => stSet.has(t)).length;
+            const minLen = Math.min(excelTokens.length, stTokens.length);
+            const ratio = common / minLen;
+            if (common >= 2 && ratio >= 0.75) {
+              const score = common * 10 + ratio;
+              if (score > bestScore) {
+                bestScore = score;
+                bestMatch = st;
+              }
+            }
+          }
+        }
+        return bestMatch;
+      };
+
+      const buildAdditioPreviewRows = (modalState) => {
+        if (!modalState) return [];
+        const rows = modalState.sheets[modalState.selectedSheet] || [];
+        const preview = [];
+        for (let r = modalState.headerRowIdx + 1; r < rows.length; r++) {
+          const row = Array.isArray(rows[r]) ? rows[r] : [];
+          const primaryVal = row[modalState.nameColIdx] !== undefined && row[modalState.nameColIdx] !== null ? String(row[modalState.nameColIdx]).trim() : '';
+          const secondaryVal = (modalState.secondNameColIdx >= 0 && row[modalState.secondNameColIdx] !== undefined && row[modalState.secondNameColIdx] !== null)
+            ? String(row[modalState.secondNameColIdx]).trim()
+            : '';
+
+          if (!primaryVal && !secondaryVal) continue;
+          const displayName = (primaryVal && secondaryVal) ? `${primaryVal}, ${secondaryVal}` : (primaryVal || secondaryVal);
+          if (isSummaryRowText(displayName)) continue;
+
+          const gradeRaw = row[modalState.gradeColIdx];
+          const parsedGrade = parseAdditioNumericGrade(gradeRaw);
+          const commentText = (modalState.commentColIdx >= 0 && row[modalState.commentColIdx] !== undefined && row[modalState.commentColIdx] !== null)
+            ? String(row[modalState.commentColIdx]).trim()
+            : '';
+
+          const autoMatchedStudent = matchStudentByName(displayName, primaryVal, secondaryVal, students);
+          const manualOverride = modalState.manualMatches?.[r];
+          let resolvedStudentId = autoMatchedStudent ? autoMatchedStudent.id : '';
+          if (manualOverride !== undefined) {
+            resolvedStudentId = manualOverride;
+          }
+
+          preview.push({
+            rowIdx: r,
+            excelName: displayName,
+            excelLast: secondaryVal ? primaryVal : (displayName.includes(',') ? displayName.split(',')[0].trim() : ''),
+            excelFirst: secondaryVal ? secondaryVal : (displayName.includes(',') ? displayName.split(',').slice(1).join(' ').trim() : displayName),
+            gradeRaw: gradeRaw !== undefined && gradeRaw !== null ? String(gradeRaw).trim() : '',
+            parsedGrade,
+            commentText,
+            autoMatchedId: autoMatchedStudent ? autoMatchedStudent.id : '',
+            resolvedStudentId
+          });
+        }
+        return preview;
+      };
+
+      const handleAdditioFileChange = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        e.target.value = '';
+
+        const processWorkbookSheets = (sheetsMap, sheetNames) => {
+          if (!sheetNames || sheetNames.length === 0) {
+            alert('No se encontraron hojas con datos en el archivo seleccionado.');
+            return;
+          }
+          // Try to match sheet name with current evaluation name
+          const evalNorm = normalizePersonText(currentEval?.name || '');
+          let chosenSheet = sheetNames[0];
+          const evalNumberMatch = evalNorm.match(/([123])/);
+          if (evalNumberMatch) {
+            const numChar = evalNumberMatch[1];
+            const found = sheetNames.find(sn => {
+              const snNorm = normalizePersonText(sn);
+              return snNorm.includes(numChar) || (numChar === '3' && snNorm.includes('final'));
+            });
+            if (found) chosenSheet = found;
+          }
+
+          const detected = analyzeAdditioSheet(sheetsMap[chosenSheet]);
+          setAdditioModal({
+            fileName: file.name,
+            sheets: sheetsMap,
+            sheetNames,
+            selectedSheet: chosenSheet,
+            headerRowIdx: detected.headerRowIdx,
+            nameColIdx: detected.nameColIdx,
+            secondNameColIdx: detected.secondNameColIdx,
+            gradeColIdx: detected.gradeColIdx,
+            commentColIdx: detected.commentColIdx,
+            createMissing: false,
+            manualMatches: {}
+          });
+        };
+
+        if (window.XLSX && !/\.csv$/i.test(file.name)) {
+          const reader = new FileReader();
+          reader.onload = (evt) => {
+            try {
+              const dataArr = new Uint8Array(evt.target.result);
+              const workbook = XLSX.read(dataArr, { type: 'array' });
+              const sheetsMap = {};
+              workbook.SheetNames.forEach(sn => {
+                const ws = workbook.Sheets[sn];
+                sheetsMap[sn] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+              });
+              processWorkbookSheets(sheetsMap, workbook.SheetNames);
+            } catch (err) {
+              console.error('Error al leer Excel Additio:', err);
+              alert('No se pudo leer el archivo Excel. Comprueba que sea un archivo .xlsx, .xls o .csv válido exportado desde Additio.');
+            }
+          };
+          reader.readAsArrayBuffer(file);
+        } else {
+          const reader = new FileReader();
+          reader.onload = (evt) => {
+            try {
+              const text = String(evt.target.result || '');
+              const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
+              const firstLine = lines[0] || '';
+              const sep = firstLine.includes(';') ? ';' : (firstLine.includes('\t') ? '\t' : ',');
+              const parsedRows = lines.map(line => line.split(sep).map(c => c.replace(/^["']|["']$/g, '').trim()));
+              processWorkbookSheets({ [file.name]: parsedRows }, [file.name]);
+            } catch (err) {
+              console.error('Error al leer CSV Additio:', err);
+              alert('No se pudo leer el archivo CSV.');
+            }
+          };
+          reader.readAsText(file, 'UTF-8');
+        }
+      };
+
+      const handleConfirmAdditioImport = () => {
+        if (!additioModal) return;
+        const previewRows = buildAdditioPreviewRows(additioModal);
+        let importedCount = 0;
+        let createdStudentsCount = 0;
+
+        const updatedGroups = groups.map(g => {
+          if (g.id !== activeGroupId) return g;
+          const studentsCopy = [...(g.students || [])];
+          const evalsCopy = [...(g.evaluations || evaluations)];
+          const targetEval = evalsCopy[selectedEvalIdx] || { id: `ev_${selectedEvalIdx}`, name: `${selectedEvalIdx + 1}ª Evaluación`, grades: {} };
+          const updatedGrades = { ...(targetEval.grades || {}) };
+          const updatedStatuses = { ...(targetEval.statuses || {}) };
+          const updatedComments = { ...(targetEval.comments || {}) };
+
+          previewRows.forEach((item, pIdx) => {
+            if (item.parsedGrade === null) return;
+            if (item.resolvedStudentId === '__skip__') return;
+
+            let targetStId = item.resolvedStudentId;
+            if ((!targetStId || targetStId === '__create__') && (additioModal.createMissing || targetStId === '__create__')) {
+              const newStId = `st_additio_${Date.now()}_${pIdx}`;
+              const displayName = (item.excelLast && item.excelFirst) ? `${item.excelLast}, ${item.excelFirst}` : item.excelName;
+              studentsCopy.push({
+                id: newStId,
+                number: studentsCopy.length + 1,
+                firstName: item.excelFirst || '',
+                lastName: item.excelLast || '',
+                name: displayName,
+                isRepeater: false,
+                isPeilo: false,
+                neae: '',
+                notes: '',
+                studentNotes: []
+              });
+              targetStId = newStId;
+              createdStudentsCount++;
+            }
+
+            if (targetStId && targetStId !== '__create__') {
+              updatedGrades[targetStId] = item.parsedGrade;
+              updatedStatuses[targetStId] = 'Auto';
+              if (item.commentText) {
+                updatedComments[targetStId] = item.commentText;
+              }
+              importedCount++;
+            }
+          });
+
+          evalsCopy[selectedEvalIdx] = {
+            ...targetEval,
+            grades: updatedGrades,
+            statuses: updatedStatuses,
+            comments: updatedComments
+          };
+
+          return { ...g, students: studentsCopy, evaluations: evalsCopy };
+        });
+
+        setGroups(updatedGroups);
+        setAdditioModal(null);
+        const createdSuffix = createdStudentsCount > 0 ? ` (+${createdStudentsCount} alumno/s añadidos al grupo)` : '';
+        setEvalImportMsg(`✅ Se han importado ${importedCount} nota(s) desde Additio a ${currentEval?.name || 'la evaluación'}${createdSuffix}.`);
+        setTimeout(() => setEvalImportMsg(''), 6000);
       };
 
       const handleUpdateEvalNotes = (evalIdx, notesVal) => {
@@ -5332,6 +5737,46 @@
                 })
               )
             ) : h('div', { style: { display: 'flex', flexDirection: 'column', gap: '1rem' } },
+              /* ADDITIO EXCEL IMPORT ACTION BAR */
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem' } },
+                h('input', {
+                  type: 'file',
+                  accept: '.xlsx,.xls,.csv',
+                  ref: evalExcelInputRef,
+                  onChange: handleAdditioFileChange,
+                  style: { display: 'none' }
+                }),
+                evalImportMsg ? h('div', {
+                  style: {
+                    background: '#DCFCE7',
+                    color: '#15803D',
+                    border: '1px solid #86EFAC',
+                    padding: '0.4rem 0.75rem',
+                    borderRadius: 'var(--radius-md)',
+                    fontSize: '0.82rem',
+                    fontWeight: 600
+                  }
+                }, evalImportMsg) : h('span', { style: { fontSize: '0.78rem', color: 'var(--text-muted)' } }, 'Puedes introducir las notas manualmente o importarlas desde tu cuaderno de Additio.'),
+                h('button', {
+                  type: 'button',
+                  className: 'btn',
+                  onClick: () => evalExcelInputRef.current && evalExcelInputRef.current.click(),
+                  style: {
+                    background: '#F0FDF4',
+                    color: '#166534',
+                    border: '1px solid #86EFAC',
+                    fontSize: '0.825rem',
+                    fontWeight: 700,
+                    padding: '0.42rem 0.85rem',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.4rem',
+                    cursor: 'pointer'
+                  },
+                  title: 'Importar calificaciones desde un archivo Excel (.xlsx, .xls o .csv) exportado de Additio personal'
+                }, '📊 Importar NOTAS')
+              ),
+
               /* STATS SUMMARY BAR FOR REGULAR EVALUATIONS (WITH % FOR EACH STATUS RANGE) */
               h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: '0.4rem', marginBottom: '0.5rem', background: 'var(--bg-card-subtle)', padding: '0.75rem 0.5rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' } },
                 h('div', { style: { textAlign: 'center', borderRight: '1px solid var(--border-subtle)', padding: '0 0.2rem' } },
@@ -5967,7 +6412,201 @@
               )
             )
           )
-        )
+        ),
+
+        /* ADDITIO EXCEL GRADE IMPORT MODAL */
+        additioModal && (() => {
+          const currentRows = additioModal.sheets[additioModal.selectedSheet] || [];
+          const colHeaders = getSheetColumnHeaders(currentRows, additioModal.headerRowIdx);
+          const previewRows = buildAdditioPreviewRows(additioModal);
+          const matchedReadyCount = previewRows.filter(item =>
+            item.parsedGrade !== null &&
+            item.resolvedStudentId &&
+            item.resolvedStudentId !== '__skip__' &&
+            item.resolvedStudentId !== '__create__'
+          ).length;
+          const createReadyCount = previewRows.filter(item =>
+            item.parsedGrade !== null &&
+            (item.resolvedStudentId === '__create__' || (!item.resolvedStudentId && additioModal.createMissing))
+          ).length;
+          const totalToImport = matchedReadyCount + createReadyCount;
+          const unmatchedWithGradeCount = previewRows.filter(item =>
+            item.parsedGrade !== null && !item.resolvedStudentId && !additioModal.createMissing
+          ).length;
+
+          return h('div', { className: 'modal-overlay', onClick: () => setAdditioModal(null) },
+            h('div', { className: 'modal-content', style: { maxWidth: '860px', width: '95%' }, onClick: e => e.stopPropagation() },
+              h('div', { className: 'modal-header' },
+                h('div', null,
+                  h('h3', { style: { fontSize: '1.15rem', color: 'var(--ink-blue)', margin: 0 } }, `📊 Importar Notas desde Excel Additio — ${currentEval?.name || ''}`),
+                  h('span', { style: { fontSize: '0.78rem', color: 'var(--text-muted)' } }, `Archivo: ${additioModal.fileName} · Grupo: ${activeGroup.name}`)
+                ),
+                h('button', { type: 'button', onClick: () => setAdditioModal(null), style: { border: 'none', background: 'none', cursor: 'pointer', fontSize: '1.2rem' } }, '✕')
+              ),
+              h('div', { className: 'modal-body', style: { display: 'flex', flexDirection: 'column', gap: '0.9rem' } },
+                /* CONFIGURATION CONTROLS */
+                h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.65rem', background: 'var(--bg-card-subtle)', padding: '0.85rem', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)' } },
+                  h('div', null,
+                    h('label', { className: 'form-label', style: { fontSize: '0.75rem', marginBottom: '0.25rem' } }, '📑 Pestaña / Hoja'),
+                    h('select', {
+                      className: 'form-control',
+                      style: { fontSize: '0.8rem', padding: '0.35rem 0.5rem' },
+                      value: additioModal.selectedSheet,
+                      onChange: e => {
+                        const newSheet = e.target.value;
+                        const detected = analyzeAdditioSheet(additioModal.sheets[newSheet]);
+                        setAdditioModal(prev => ({
+                          ...prev,
+                          selectedSheet: newSheet,
+                          headerRowIdx: detected.headerRowIdx,
+                          nameColIdx: detected.nameColIdx,
+                          secondNameColIdx: detected.secondNameColIdx,
+                          gradeColIdx: detected.gradeColIdx,
+                          commentColIdx: detected.commentColIdx,
+                          manualMatches: {}
+                        }));
+                      }
+                    }, additioModal.sheetNames.map(sn => h('option', { key: sn, value: sn }, sn)))
+                  ),
+                  h('div', null,
+                    h('label', { className: 'form-label', style: { fontSize: '0.75rem', marginBottom: '0.25rem' } }, '📋 Fila de encabezados'),
+                    h('select', {
+                      className: 'form-control',
+                      style: { fontSize: '0.8rem', padding: '0.35rem 0.5rem' },
+                      value: additioModal.headerRowIdx,
+                      onChange: e => setAdditioModal(prev => ({ ...prev, headerRowIdx: Number(e.target.value), manualMatches: {} }))
+                    }, Array.from({ length: Math.min(currentRows.length, 15) }, (_, rIdx) => {
+                      const sample = (currentRows[rIdx] || []).filter(c => String(c || '').trim()).slice(0, 3).join(' | ');
+                      return h('option', { key: rIdx, value: rIdx }, `Fila ${rIdx + 1}${sample ? ` (${sample.slice(0, 28)})` : ''}`);
+                    }))
+                  ),
+                  h('div', null,
+                    h('label', { className: 'form-label', style: { fontSize: '0.75rem', marginBottom: '0.25rem' } }, '👤 Columna Alumno / Apellidos'),
+                    h('select', {
+                      className: 'form-control',
+                      style: { fontSize: '0.8rem', padding: '0.35rem 0.5rem' },
+                      value: additioModal.nameColIdx,
+                      onChange: e => setAdditioModal(prev => ({ ...prev, nameColIdx: Number(e.target.value), manualMatches: {} }))
+                    }, colHeaders.map(ch => h('option', { key: ch.idx, value: ch.idx }, ch.display)))
+                  ),
+                  h('div', null,
+                    h('label', { className: 'form-label', style: { fontSize: '0.75rem', marginBottom: '0.25rem' } }, '👤 Columna Nombre (si separada)'),
+                    h('select', {
+                      className: 'form-control',
+                      style: { fontSize: '0.8rem', padding: '0.35rem 0.5rem' },
+                      value: additioModal.secondNameColIdx,
+                      onChange: e => setAdditioModal(prev => ({ ...prev, secondNameColIdx: Number(e.target.value), manualMatches: {} }))
+                    },
+                      h('option', { value: -1 }, '— Ninguna (todo en una col.) —'),
+                      colHeaders.map(ch => h('option', { key: ch.idx, value: ch.idx }, ch.display))
+                    )
+                  ),
+                  h('div', null,
+                    h('label', { className: 'form-label', style: { fontSize: '0.75rem', marginBottom: '0.25rem', color: '#166534', fontWeight: 700 } }, '🎯 Columna Nota (0-10)'),
+                    h('select', {
+                      className: 'form-control',
+                      style: { fontSize: '0.8rem', padding: '0.35rem 0.5rem', border: '1.5px solid #86EFAC', background: '#F0FDF4', fontWeight: 600 },
+                      value: additioModal.gradeColIdx,
+                      onChange: e => setAdditioModal(prev => ({ ...prev, gradeColIdx: Number(e.target.value) }))
+                    }, colHeaders.map(ch => h('option', { key: ch.idx, value: ch.idx }, ch.display)))
+                  ),
+                  h('div', null,
+                    h('label', { className: 'form-label', style: { fontSize: '0.75rem', marginBottom: '0.25rem' } }, '💬 Comentarios (opcional)'),
+                    h('select', {
+                      className: 'form-control',
+                      style: { fontSize: '0.8rem', padding: '0.35rem 0.5rem' },
+                      value: additioModal.commentColIdx,
+                      onChange: e => setAdditioModal(prev => ({ ...prev, commentColIdx: Number(e.target.value) }))
+                    },
+                      h('option', { value: -1 }, '— No importar comentarios —'),
+                      colHeaders.map(ch => h('option', { key: ch.idx, value: ch.idx }, ch.display))
+                    )
+                  )
+                ),
+
+                /* SUMMARY & OPTIONS BAR */
+                h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem' } },
+                  h('div', { style: { display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' } },
+                    h('span', { className: 'badge', style: { background: '#DCFCE7', color: '#15803D', fontWeight: 700, fontSize: '0.78rem' } }, `✅ ${matchedReadyCount} emparejados`),
+                    createReadyCount > 0 && h('span', { className: 'badge', style: { background: '#DBEAFE', color: '#1E40AF', fontWeight: 700, fontSize: '0.78rem' } }, `➕ ${createReadyCount} nuevos`),
+                    unmatchedWithGradeCount > 0 && h('span', { className: 'badge', style: { background: '#FEF3C7', color: '#92400E', fontWeight: 700, fontSize: '0.78rem' } }, `⚠️ ${unmatchedWithGradeCount} sin emparejar`)
+                  ),
+                  h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', color: 'var(--ink-blue)', cursor: 'pointer', fontWeight: 600 } },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: additioModal.createMissing,
+                      onChange: e => setAdditioModal(prev => ({ ...prev, createMissing: e.target.checked }))
+                    }),
+                    'Añadir al grupo los alumnos del Excel no encontrados'
+                  )
+                ),
+
+                /* PREVIEW TABLE */
+                h('div', { style: { maxHeight: '320px', overflowY: 'auto', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)' } },
+                  previewRows.length > 0 ? h('table', { className: 'students-table', style: { margin: 0, fontSize: '0.82rem' } },
+                    h('thead', null,
+                      h('tr', null,
+                        h('th', { style: { width: '32%' } }, 'Alumno en Additio'),
+                        h('th', { style: { width: '38%' } }, 'Emparejamiento en el Grupo'),
+                        h('th', { style: { width: '14%', textAlign: 'center' } }, 'Nota'),
+                        h('th', { style: { width: '16%', textAlign: 'center' } }, 'ÍTACA')
+                      )
+                    ),
+                    h('tbody', null,
+                      previewRows.map(item => {
+                        const autoSt = item.parsedGrade !== null ? getAutoStatus(item.parsedGrade) : null;
+                        const isMatched = item.resolvedStudentId && item.resolvedStudentId !== '__skip__' && item.resolvedStudentId !== '__create__';
+                        const willCreate = item.resolvedStudentId === '__create__' || (!item.resolvedStudentId && additioModal.createMissing);
+                        const rowBg = item.parsedGrade === null ? '#F8FAFC' : (isMatched ? '#FFFFFF' : (willCreate ? '#EFF6FF' : '#FFFBEB'));
+                        return h('tr', { key: item.rowIdx, style: { background: rowBg, opacity: item.parsedGrade === null ? 0.6 : 1 } },
+                          h('td', { style: { fontWeight: 600, color: 'var(--ink-blue)' } }, item.excelName),
+                          h('td', null,
+                            h('select', {
+                              className: 'form-control',
+                              style: {
+                                fontSize: '0.78rem',
+                                padding: '0.25rem 0.4rem',
+                                border: isMatched ? '1px solid #86EFAC' : (willCreate ? '1px solid #93C5FD' : '1px solid #FCD34D'),
+                                background: isMatched ? '#F0FDF4' : (willCreate ? '#EFF6FF' : '#FFFBEB')
+                              },
+                              value: item.resolvedStudentId || (additioModal.createMissing ? '__create__' : ''),
+                              onChange: e => setAdditioModal(prev => ({
+                                ...prev,
+                                manualMatches: { ...(prev.manualMatches || {}), [item.rowIdx]: e.target.value }
+                              }))
+                            },
+                              h('option', { value: '' }, '⚠️ Sin emparejar (omitir)'),
+                              h('option', { value: '__create__' }, '➕ Crear como alumno/a nuevo'),
+                              h('option', { value: '__skip__' }, '⏭️ Omitir esta fila'),
+                              sortedStudents.map(st => h('option', { key: st.id, value: st.id }, `✅ ${getStudentDisplayName(st)}`))
+                            )
+                          ),
+                          h('td', { style: { textAlign: 'center', fontWeight: 800, color: item.parsedGrade !== null ? 'var(--ink-blue)' : 'var(--text-muted)' } },
+                            item.parsedGrade !== null ? item.parsedGrade : (item.gradeRaw ? `${item.gradeRaw} (inv.)` : '—')
+                          ),
+                          h('td', { style: { textAlign: 'center' } },
+                            autoSt ? h('span', { className: 'badge', style: { fontSize: '0.7rem', padding: '0.15rem 0.4rem', ...getStatusSelectStyle(autoSt) } }, `⚡ ${autoSt}`) : h('span', { style: { color: 'var(--text-muted)' } }, '—')
+                          )
+                        );
+                      })
+                    )
+                  ) : h('div', { style: { padding: '1.5rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem' } },
+                    'No se han detectado filas de alumnos con la configuración actual. Prueba a cambiar la pestaña o la fila de encabezados.'
+                  )
+                )
+              ),
+              h('div', { className: 'modal-footer' },
+                h('button', { type: 'button', className: 'btn btn-secondary', onClick: () => setAdditioModal(null) }, 'Cancelar'),
+                h('button', {
+                  type: 'button',
+                  className: 'btn btn-primary',
+                  disabled: totalToImport === 0,
+                  onClick: handleConfirmAdditioImport
+                }, `📥 Importar ${totalToImport} Nota${totalToImport === 1 ? '' : 's'} a ${currentEval?.name || 'Evaluación'}`)
+              )
+            )
+          );
+        })()
       );
     }
 
