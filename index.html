@@ -4585,10 +4585,12 @@
             const targetEval = evalsCopy[evalIdx] || { id: `ev_${evalIdx}`, name: `${evalIdx + 1}ª Evaluación`, grades: {} };
             const updatedGrades = { ...(targetEval.grades || {}), [studentId]: gradeVal };
             const updatedStatuses = { ...(targetEval.statuses || {}) };
+            const updatedItacaGrades = { ...(targetEval.itacaGrades || {}) };
+            delete updatedItacaGrades[studentId];
             if (gradeVal === '') {
               updatedStatuses[studentId] = 'Auto';
             }
-            evalsCopy[evalIdx] = { ...targetEval, grades: updatedGrades, statuses: updatedStatuses };
+            evalsCopy[evalIdx] = { ...targetEval, grades: updatedGrades, statuses: updatedStatuses, itacaGrades: updatedItacaGrades };
             return { ...g, evaluations: evalsCopy };
           }
           return g;
@@ -4601,7 +4603,7 @@
           if (g.id === activeGroupId) {
             const evalsCopy = [...(g.evaluations || evaluations)];
             const targetEval = evalsCopy[evalIdx] || { id: `ev_${evalIdx}`, name: `${evalIdx + 1}ª Evaluación`, grades: {} };
-            evalsCopy[evalIdx] = { ...targetEval, grades: {}, statuses: {} };
+            evalsCopy[evalIdx] = { ...targetEval, grades: {}, statuses: {}, itacaGrades: {} };
             return { ...g, evaluations: evalsCopy };
           }
           return g;
@@ -4958,6 +4960,7 @@
           const targetEval = evalsCopy[selectedEvalIdx] || { id: `ev_${selectedEvalIdx}`, name: `${selectedEvalIdx + 1}ª Evaluación`, grades: {} };
           const updatedGrades = { ...(targetEval.grades || {}) };
           const updatedStatuses = { ...(targetEval.statuses || {}) };
+          const updatedItacaGrades = { ...(targetEval.itacaGrades || {}) };
           const updatedComments = { ...(targetEval.comments || {}) };
 
           previewRows.forEach((item, pIdx) => {
@@ -4987,6 +4990,7 @@
             if (targetStId && targetStId !== '__create__') {
               updatedGrades[targetStId] = item.parsedGrade;
               updatedStatuses[targetStId] = 'Auto';
+              delete updatedItacaGrades[targetStId];
               if (item.commentText) {
                 updatedComments[targetStId] = item.commentText;
               }
@@ -4998,6 +5002,7 @@
             ...targetEval,
             grades: updatedGrades,
             statuses: updatedStatuses,
+            itacaGrades: updatedItacaGrades,
             comments: updatedComments
           };
 
@@ -5052,9 +5057,68 @@
         setGroups(updatedGroups);
       };
 
-      // STATUS COMPUTATION HELPERS
+      const handleUpdateStudentItacaGrade = (evalIdx, studentId, rawVal) => {
+        const updatedGroups = groups.map(g => {
+          if (g.id === activeGroupId) {
+            const evalsCopy = [...(g.evaluations || evaluations)];
+            const targetEval = evalsCopy[evalIdx] || { id: `ev_${evalIdx}`, name: `${evalIdx + 1}ª Evaluación`, grades: {} };
+            const updatedItacaGrades = { ...(targetEval.itacaGrades || {}) };
+            const updatedStatuses = { ...(targetEval.statuses || {}), [studentId]: 'Auto' };
+
+            if (rawVal === '' || rawVal === null || rawVal === undefined) {
+              updatedItacaGrades[studentId] = '';
+            } else {
+              const num = parseInt(String(rawVal).replace(',', '.'), 10);
+              if (!isNaN(num)) {
+                updatedItacaGrades[studentId] = String(Math.max(0, Math.min(10, num)));
+              }
+            }
+
+            evalsCopy[evalIdx] = { ...targetEval, itacaGrades: updatedItacaGrades, statuses: updatedStatuses };
+            return { ...g, evaluations: evalsCopy };
+          }
+          return g;
+        });
+        setGroups(updatedGroups);
+      };
+
+      const handleBlurStudentItacaGrade = (evalIdx, studentId) => {
+        const targetEvalObj = evaluations[evalIdx];
+        if (targetEvalObj?.itacaGrades?.[studentId] !== '') return;
+        const updatedGroups = groups.map(g => {
+          if (g.id === activeGroupId) {
+            const evalsCopy = [...(g.evaluations || evaluations)];
+            const targetEval = evalsCopy[evalIdx] || { id: `ev_${evalIdx}`, name: `${evalIdx + 1}ª Evaluación`, grades: {} };
+            const updatedItacaGrades = { ...(targetEval.itacaGrades || {}) };
+            delete updatedItacaGrades[studentId];
+            evalsCopy[evalIdx] = { ...targetEval, itacaGrades: updatedItacaGrades };
+            return { ...g, evaluations: evalsCopy };
+          }
+          return g;
+        });
+        setGroups(updatedGroups);
+      };
+
+      // STATUS & ITACA INTEGER COMPUTATION HELPERS
+      const getAutoItacaGrade = (gradeVal) => {
+        if (gradeVal === '' || gradeVal === null || gradeVal === undefined) return '';
+        const num = parseFloat(String(gradeVal).replace(',', '.'));
+        if (isNaN(num)) return '';
+        return String(Math.max(0, Math.min(10, Math.floor(num))));
+      };
+
+      const getEffectiveItacaGrade = (gradeVal, manualItacaVal) => {
+        if (manualItacaVal === '') return '';
+        if (manualItacaVal !== undefined && manualItacaVal !== null) {
+          const n = parseInt(manualItacaVal, 10);
+          if (!isNaN(n)) return String(Math.max(0, Math.min(10, n)));
+        }
+        return getAutoItacaGrade(gradeVal);
+      };
+
       const getAutoStatus = (gradeVal) => {
-        const num = parseFloat(gradeVal);
+        if (gradeVal === '' || gradeVal === null || gradeVal === undefined) return null;
+        const num = parseFloat(String(gradeVal).replace(',', '.'));
         if (isNaN(num)) return null;
         if (num >= 9) return 'Excelente';
         if (num >= 7) return 'Notable';
@@ -5063,9 +5127,23 @@
         return 'Insuficiente';
       };
 
-      const getFinalStatus = (gradeVal, manualStatus) => {
+      const getFinalStatus = (gradeVal, manualStatus, manualItacaVal) => {
+        const effectiveItaca = getEffectiveItacaGrade(gradeVal, manualItacaVal);
+        if (effectiveItaca !== '') return getAutoStatus(effectiveItaca);
+        if (manualItacaVal === '') return null;
         if (manualStatus && manualStatus !== '' && manualStatus !== 'Auto') return manualStatus;
         return getAutoStatus(gradeVal);
+      };
+
+      const getStatusIcon = (finalStatus) => {
+        switch (finalStatus) {
+          case 'Excelente': return '⭐';
+          case 'Notable': return '🟢';
+          case 'Bien': return '🔵';
+          case 'Suficiente': return '🟠';
+          case 'Insuficiente': return '🔴';
+          default: return '';
+        }
       };
 
       const getStatusSelectStyle = (finalStatus) => {
@@ -5231,6 +5309,7 @@
       const currentGrades = currentEval?.grades || {};
       const currentComments = currentEval?.comments || {};
       const currentStatuses = currentEval?.statuses || {};
+      const currentItacaGrades = currentEval?.itacaGrades || {};
 
       const numericGrades = Object.values(currentGrades).map(v => parseFloat(v)).filter(n => !isNaN(n));
       const groupAvg = numericGrades.length > 0 ? (numericGrades.reduce((a, b) => a + b, 0) / numericGrades.length).toFixed(2) : '—';
@@ -5238,7 +5317,8 @@
       const evaluatedStudents = students.map(st => {
         const gVal = currentGrades[st.id] || '';
         const mStatus = currentStatuses[st.id] || '';
-        const finalSt = getFinalStatus(gVal, mStatus);
+        const mItaca = currentItacaGrades[st.id];
+        const finalSt = getFinalStatus(gVal, mStatus, mItaca);
         return { st, gVal, finalSt };
       });
 
@@ -5628,13 +5708,16 @@
                     const isPeilo = Boolean(st.isPeilo);
                     
                     const ev1Grade = evaluations[1]?.grades?.[st.id] || '';
-                    const ev1Status = getFinalStatus(ev1Grade, evaluations[1]?.statuses?.[st.id]);
+                    const ev1Itaca = getEffectiveItacaGrade(ev1Grade, evaluations[1]?.itacaGrades?.[st.id]);
+                    const ev1Status = getFinalStatus(ev1Grade, evaluations[1]?.statuses?.[st.id], evaluations[1]?.itacaGrades?.[st.id]);
 
                     const ev2Grade = evaluations[2]?.grades?.[st.id] || '';
-                    const ev2Status = getFinalStatus(ev2Grade, evaluations[2]?.statuses?.[st.id]);
+                    const ev2Itaca = getEffectiveItacaGrade(ev2Grade, evaluations[2]?.itacaGrades?.[st.id]);
+                    const ev2Status = getFinalStatus(ev2Grade, evaluations[2]?.statuses?.[st.id], evaluations[2]?.itacaGrades?.[st.id]);
 
                     const ev3Grade = evaluations[3]?.grades?.[st.id] || '';
-                    const ev3Status = getFinalStatus(ev3Grade, evaluations[3]?.statuses?.[st.id]);
+                    const ev3Itaca = getEffectiveItacaGrade(ev3Grade, evaluations[3]?.itacaGrades?.[st.id]);
+                    const ev3Status = getFinalStatus(ev3Grade, evaluations[3]?.statuses?.[st.id], evaluations[3]?.itacaGrades?.[st.id]);
 
                     // Calculate Trend Delta
                     const g1 = parseFloat(ev1Grade);
@@ -5651,11 +5734,11 @@
                       else trendBadge = h('span', { className: 'badge', style: { background: '#DBEAFE', color: '#1E40AF', fontWeight: 700 } }, `➡️ =`);
                     }
 
-                    const renderEvBadge = (gVal, statusVal) => {
-                      if (!gVal && !statusVal) return h('span', { style: { color: 'var(--text-muted)', fontSize: '0.8rem' } }, '—');
+                    const renderEvBadge = (gVal, itacaVal, statusVal) => {
+                      if (!gVal && !itacaVal && !statusVal) return h('span', { style: { color: 'var(--text-muted)', fontSize: '0.8rem' } }, '—');
                       return h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.15rem' } },
                         gVal && h('strong', { style: { fontSize: '0.9rem', color: 'var(--ink-blue)' } }, gVal),
-                        statusVal && h('span', { className: 'badge', style: { fontSize: '0.675rem', padding: '0.1rem 0.35rem', ...getStatusSelectStyle(statusVal) } }, statusVal)
+                        statusVal && h('span', { className: 'badge', style: { fontSize: '0.675rem', padding: '0.1rem 0.35rem', ...getStatusSelectStyle(statusVal) } }, itacaVal !== '' ? `${itacaVal} · ${statusVal}` : statusVal)
                       );
                     };
 
@@ -5668,9 +5751,9 @@
                       h('td', { style: { textAlign: 'center' } },
                         isPeilo ? h('span', { className: 'badge', style: { background: '#FFEDD5', color: '#C2410C', border: '1px solid #FDBA74', fontSize: '0.725rem', fontWeight: 700 } }, '🗣️ PEILO') : h('span', { style: { color: 'var(--text-muted)', fontSize: '0.8rem' } }, 'No')
                       ),
-                      h('td', { style: { textAlign: 'center' } }, renderEvBadge(ev1Grade, ev1Status)),
-                      h('td', { style: { textAlign: 'center' } }, renderEvBadge(ev2Grade, ev2Status)),
-                      h('td', { style: { textAlign: 'center' } }, renderEvBadge(ev3Grade, ev3Status)),
+                      h('td', { style: { textAlign: 'center' } }, renderEvBadge(ev1Grade, ev1Itaca, ev1Status)),
+                      h('td', { style: { textAlign: 'center' } }, renderEvBadge(ev2Grade, ev2Itaca, ev2Status)),
+                      h('td', { style: { textAlign: 'center' } }, renderEvBadge(ev3Grade, ev3Itaca, ev3Status)),
                       h('td', { style: { textAlign: 'center' } }, trendBadge)
                     );
                   })
@@ -5828,7 +5911,7 @@
                         }, '🗑️')
                       )
                     ),
-                    h('th', { style: { width: '150px', textAlign: 'center' } }, 'ÍTACA'),
+                    h('th', { style: { width: '185px', textAlign: 'center' } }, 'ÍTACA'),
                     h('th', null, 'Comentarios y Anotaciones del Alumno/a')
                   )
                 ),
@@ -5836,8 +5919,12 @@
                   sortedStudents.map((st, idx) => {
                     const gradeVal = currentGrades[st.id] || '';
                     const manualStatusVal = currentStatuses[st.id] || 'Auto';
+                    const manualItacaVal = currentItacaGrades[st.id];
+                    const effectiveItaca = getEffectiveItacaGrade(gradeVal, manualItacaVal);
+                    const autoItaca = getAutoItacaGrade(gradeVal);
+                    const isItacaOverridden = manualItacaVal !== undefined && manualItacaVal !== '' && manualItacaVal !== autoItaca;
                     const commentVal = currentComments[st.id] || '';
-                    const finalSt = getFinalStatus(gradeVal, manualStatusVal);
+                    const finalSt = getFinalStatus(gradeVal, manualStatusVal, manualItacaVal);
                     const isRepeater = Boolean(st.isRepeater);
                     const isPeilo = Boolean(st.isPeilo);
 
@@ -5897,18 +5984,52 @@
                         )
                       ),
                       h('td', { style: { textAlign: 'center' } },
-                        h('select', {
-                          className: 'form-control',
-                          style: { fontSize: '0.8rem', padding: '0.3rem 0.4rem', border: '1px solid var(--border-subtle)', margin: '0 auto', ...getStatusSelectStyle(finalSt) },
-                          value: manualStatusVal,
-                          onChange: e => handleUpdateStudentEvalStatus(selectedEvalIdx, st.id, e.target.value)
-                        },
-                          h('option', { value: 'Auto' }, finalSt ? `⚡ ${finalSt}` : '⚡ Auto (según nota)'),
-                          h('option', { value: 'Excelente' }, '⭐ Excelente (9-10)'),
-                          h('option', { value: 'Notable' }, '🟢 Notable (7-8.99)'),
-                          h('option', { value: 'Bien' }, '🔵 Bien (6-6.99)'),
-                          h('option', { value: 'Suficiente' }, '🟠 Suficiente (5-5.99)'),
-                          h('option', { value: 'Insuficiente' }, '🔴 Insuficiente (0-4.99)')
+                        h('div', { style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' } },
+                          h('input', {
+                            type: 'number',
+                            step: '1',
+                            min: '0',
+                            max: '10',
+                            className: 'form-control',
+                            'data-itaca-row': idx,
+                            style: {
+                              width: '52px',
+                              fontWeight: 800,
+                              textAlign: 'center',
+                              padding: '0.28rem 0.25rem',
+                              margin: 0,
+                              border: isItacaOverridden ? '1.5px solid var(--gold-accent)' : '1px solid var(--border-subtle)',
+                              ...getStatusSelectStyle(finalSt)
+                            },
+                            placeholder: '—',
+                            title: isItacaOverridden
+                              ? `Nota ÍTACA modificada manualmente (automática según nota: ${autoItaca || '—'})`
+                              : 'Nota entera de ÍTACA (0-10). Se rellena automáticamente según la nota y puedes modificarla manualmente.',
+                            value: effectiveItaca,
+                            onChange: e => handleUpdateStudentItacaGrade(selectedEvalIdx, st.id, e.target.value),
+                            onBlur: () => handleBlurStudentItacaGrade(selectedEvalIdx, st.id),
+                            onKeyDown: e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const nextInput = document.querySelector(`input[data-itaca-row="${idx + 1}"]`);
+                                if (nextInput) {
+                                  nextInput.focus();
+                                  nextInput.select();
+                                }
+                              }
+                            }
+                          }),
+                          h('span', {
+                            className: 'badge',
+                            style: {
+                              minWidth: '96px',
+                              fontSize: '0.75rem',
+                              padding: '0.28rem 0.45rem',
+                              textAlign: 'center',
+                              border: '1px solid rgba(0,0,0,0.06)',
+                              ...getStatusSelectStyle(finalSt)
+                            }
+                          }, finalSt ? `${getStatusIcon(finalSt)} ${finalSt}` : '—')
                         )
                       ),
                       h('td', null,
@@ -6554,7 +6675,8 @@
                     ),
                     h('tbody', null,
                       previewRows.map(item => {
-                        const autoSt = item.parsedGrade !== null ? getAutoStatus(item.parsedGrade) : null;
+                        const autoItacaPreview = item.parsedGrade !== null ? getAutoItacaGrade(item.parsedGrade) : '';
+                        const autoSt = autoItacaPreview !== '' ? getAutoStatus(autoItacaPreview) : null;
                         const isMatched = item.resolvedStudentId && item.resolvedStudentId !== '__skip__' && item.resolvedStudentId !== '__create__';
                         const willCreate = item.resolvedStudentId === '__create__' || (!item.resolvedStudentId && additioModal.createMissing);
                         const rowBg = item.parsedGrade === null ? '#F8FAFC' : (isMatched ? '#FFFFFF' : (willCreate ? '#EFF6FF' : '#FFFBEB'));
@@ -6585,7 +6707,7 @@
                             item.parsedGrade !== null ? item.parsedGrade : (item.gradeRaw ? `${item.gradeRaw} (inv.)` : '—')
                           ),
                           h('td', { style: { textAlign: 'center' } },
-                            autoSt ? h('span', { className: 'badge', style: { fontSize: '0.7rem', padding: '0.15rem 0.4rem', ...getStatusSelectStyle(autoSt) } }, `⚡ ${autoSt}`) : h('span', { style: { color: 'var(--text-muted)' } }, '—')
+                            autoSt ? h('span', { className: 'badge', style: { fontSize: '0.7rem', padding: '0.15rem 0.4rem', ...getStatusSelectStyle(autoSt) } }, `${autoItacaPreview} · ${autoSt}`) : h('span', { style: { color: 'var(--text-muted)' } }, '—')
                           )
                         );
                       })
