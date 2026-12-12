@@ -4160,6 +4160,20 @@
       const toggleExpandEvalComment = (key) => {
         setExpandedEvalComments(prev => ({ ...prev, [key]: !prev[key] }));
       };
+      const areAllEvalCommentsExpanded = (evalIdx, stList) => {
+        if (!stList || stList.length === 0) return false;
+        return stList.every(st => Boolean(expandedEvalComments[`${evalIdx}_${st.id}`]));
+      };
+      const toggleAllEvalComments = (evalIdx, stList) => {
+        const shouldExpand = !areAllEvalCommentsExpanded(evalIdx, stList);
+        setExpandedEvalComments(prev => {
+          const next = { ...prev };
+          (stList || []).forEach(st => {
+            next[`${evalIdx}_${st.id}`] = shouldExpand;
+          });
+          return next;
+        });
+      };
 
       const activeGroup = groups.find(g => g && g.id === activeGroupId) || groups[0] || INITIAL_GROUPS[0];
       const students = activeGroup?.students || [];
@@ -5771,7 +5785,27 @@
                     h('th', { style: { width: '200px' } }, 'Alumno/a'),
                     h('th', { style: { width: '100px', textAlign: 'center' } }, 'Repetidor/a'),
                     h('th', { style: { width: '90px', textAlign: 'center' } }, 'PEILO'),
-                    h('th', null, 'Comentarios y Anotaciones del Alumno/a (Evaluación O)')
+                    h('th', null,
+                      h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' } },
+                        h('span', null, 'Comentarios y Anotaciones del Alumno/a (Evaluación O)'),
+                        h('button', {
+                          type: 'button',
+                          onClick: () => toggleAllEvalComments(selectedEvalIdx, sortedStudents),
+                          title: areAllEvalCommentsExpanded(selectedEvalIdx, sortedStudents) ? 'Plegar todos los comentarios' : 'Desplegar todos los comentarios',
+                          style: {
+                            border: '1px solid #CBD5E1',
+                            background: areAllEvalCommentsExpanded(selectedEvalIdx, sortedStudents) ? '#E2E8F0' : '#FFFFFF',
+                            color: 'var(--ink-blue)',
+                            cursor: 'pointer',
+                            fontSize: '0.72rem',
+                            fontWeight: 600,
+                            padding: '0.15rem 0.45rem',
+                            borderRadius: '4px',
+                            whiteSpace: 'nowrap'
+                          }
+                        }, areAllEvalCommentsExpanded(selectedEvalIdx, sortedStudents) ? '⤡ Plegar todos' : '⤢ Desplegar todos')
+                      )
+                    )
                   )
                 ),
                 h('tbody', null,
@@ -5952,7 +5986,27 @@
                       )
                     ),
                     h('th', { style: { width: '185px', textAlign: 'center' } }, 'ÍTACA'),
-                    h('th', null, 'Comentarios y Anotaciones del Alumno/a')
+                    h('th', null,
+                      h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' } },
+                        h('span', null, 'Comentarios y Anotaciones del Alumno/a'),
+                        h('button', {
+                          type: 'button',
+                          onClick: () => toggleAllEvalComments(selectedEvalIdx, sortedStudents),
+                          title: areAllEvalCommentsExpanded(selectedEvalIdx, sortedStudents) ? 'Plegar todos los comentarios' : 'Desplegar todos los comentarios',
+                          style: {
+                            border: '1px solid #CBD5E1',
+                            background: areAllEvalCommentsExpanded(selectedEvalIdx, sortedStudents) ? '#E2E8F0' : '#FFFFFF',
+                            color: 'var(--ink-blue)',
+                            cursor: 'pointer',
+                            fontSize: '0.72rem',
+                            fontWeight: 600,
+                            padding: '0.15rem 0.45rem',
+                            borderRadius: '4px',
+                            whiteSpace: 'nowrap'
+                          }
+                        }, areAllEvalCommentsExpanded(selectedEvalIdx, sortedStudents) ? '⤡ Plegar todos' : '⤢ Desplegar todos')
+                      )
+                    )
                   )
                 ),
                 h('tbody', null,
