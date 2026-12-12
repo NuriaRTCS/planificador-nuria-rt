@@ -1867,10 +1867,18 @@
       const [showBackupModal, setShowBackupModal] = useState(false);
       const [autoSyncStatus, setAutoSyncStatus] = useState('🟢 Auto-sincronización activa');
       const [targetWeeklyDate, setTargetWeeklyDate] = useState(null);
+      const [targetWeeklyTrigger, setTargetWeeklyTrigger] = useState(0);
 
       const handleGoToWeeklyPlanner = (dateStr) => {
         setTargetWeeklyDate(dateStr);
+        setTargetWeeklyTrigger(n => n + 1);
         setCurrentSection('weekly');
+      };
+
+      const handleGoToToday = () => {
+        const now = new Date();
+        const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        handleGoToWeeklyPlanner(todayStr);
       };
 
       const isInitialMount = useRef(true);
@@ -1961,7 +1969,7 @@
             case 'calendar':
               return h(CalendarView, { events: data.calendarEvents || [], setEvents: evts => setData({...data, calendarEvents: evts}), onGoToWeeklyPlanner: handleGoToWeeklyPlanner });
             case 'weekly':
-              return h(WeeklyPlanner, { plans: data.weeklyPlans || [], setPlans: p => setData({...data, weeklyPlans: p}), calendarEvents: data.calendarEvents || [], teacherSchedule: data.teacherSchedule || INITIAL_TEACHER_SCHEDULE, targetDate: targetWeeklyDate });
+              return h(WeeklyPlanner, { plans: data.weeklyPlans || [], setPlans: p => setData({...data, weeklyPlans: p}), calendarEvents: data.calendarEvents || [], teacherSchedule: data.teacherSchedule || INITIAL_TEACHER_SCHEDULE, targetDate: targetWeeklyDate, targetDateTrigger: targetWeeklyTrigger });
             case 'groups':
               return h(GroupsView, { groups: data.groups || INITIAL_GROUPS, setGroups: g => setData({...data, groups: g}) });
             case 'notes':
@@ -2050,7 +2058,7 @@
                 ),
                 h('div', { className: 'header-actions', style: { display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' } },
                   h('span', { style: { background: 'rgba(255, 255, 255, 0.22)', color: '#FFFFFF', padding: '0.35rem 0.75rem', borderRadius: 'var(--radius-md)', fontSize: '0.775rem', fontWeight: 600, backdropFilter: 'blur(4px)', border: '1px solid rgba(255,255,255,0.3)' } }, autoSyncStatus),
-                  h('button', { className: 'btn btn-outline-white', onClick: () => { setTargetWeeklyDate(null); setCurrentSection('weekly'); } }, 'Ir a esta Semana')
+                  h('button', { className: 'btn btn-outline-white', onClick: handleGoToToday }, 'Ir a HOY')
                 )
               )
             ),
@@ -3316,7 +3324,7 @@
     }
 
     // --- WEEKLY PLANNER ---
-    function WeeklyPlanner({ plans, setPlans, calendarEvents = [], teacherSchedule = INITIAL_TEACHER_SCHEDULE, targetDate = null }) {
+    function WeeklyPlanner({ plans, setPlans, calendarEvents = [], teacherSchedule = INITIAL_TEACHER_SCHEDULE, targetDate = null, targetDateTrigger = 0 }) {
       const today = new Date();
       const defaultMonday = getMondayOfDate(today);
 
@@ -3329,7 +3337,7 @@
       };
 
       const [currentMondayStr, setCurrentMondayStr] = useState(() => {
-        if (targetDate) return getMondayOfDate(new Date(targetDate));
+        if (targetDate) return getMondayOfDate(new Date(`${targetDate}T12:00:00`));
         return defaultMonday;
       });
       const [selectedSlotTarget, setSelectedSlotTarget] = useState(null);
@@ -3337,10 +3345,10 @@
 
       useEffect(() => {
         if (targetDate) {
-          setCurrentMondayStr(getMondayOfDate(new Date(targetDate)));
+          setCurrentMondayStr(getMondayOfDate(new Date(`${targetDate}T12:00:00`)));
           setExpandedDayKey(getWeekdayKeyFromDateStr(targetDate));
         }
-      }, [targetDate]);
+      }, [targetDate, targetDateTrigger]);
 
       const days = [
         { key: 'monday', label: 'Lunes', offset: 0 },
